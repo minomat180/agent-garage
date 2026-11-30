@@ -201,6 +201,16 @@ in
     file
     unzip
     which
+    # Remote desktops without a screen: an RDP client on a virtual display,
+    # and screenshots of it (xvfb-run -a xfreerdp ...; import -window root).
+    freerdp
+    xvfb-run
+    imagemagick
+    xdotool
+    # AWS from the command line, including Session Manager (shell and port
+    # forwarding to an instance without opening its security group).
+    awscli2
+    ssm-session-manager-plugin
   ];
 
   # T3 ships prebuilt binaries (official release, unmodified); nix-ld provides

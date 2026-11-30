@@ -25,7 +25,10 @@ Only your own GitLab account can open it.
 
 - You are user `bay` with `sudo` (no password). The T3 terminal is your shell.
 - `/home` is your own 100 GB disk. Nothing else is shared with anyone.
-- Installed: `claude`, `git`, `gh`, `glab`, `node`, `tmux`, `nix` (flakes on).
+- Installed: `claude`, `git`, `gh`, `glab`, `node`, `tmux`, `nix` (flakes on),
+  `aws` with the Session Manager plugin, and an RDP client for remote Windows
+  desktops. The bay has no screen: run it on a virtual display and take
+  screenshots from there (`xvfb-run -a xfreerdp ...`, `import -window root shot.png`).
   For more tools, use a flake in your project (`nix develop`, `nix shell`).
 - The bay can be restarted for updates (announced in advance). Running
   processes stop; files in `/home` stay.
