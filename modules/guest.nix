@@ -31,6 +31,8 @@ let
       procps
       nix
       systemd
+      fontconfig
+      glibc.bin
     ];
     # The script sets its own options (it must keep going after a failed check).
     bashOptions = [ ];
@@ -199,11 +201,54 @@ in
     file
     unzip
     which
+    # Remote desktops without a screen: an RDP client on a virtual display,
+    # and screenshots of it (xvfb-run -a xfreerdp ...; import -window root).
+    freerdp
+    xvfb-run
+    imagemagick
+    xdotool
+    # AWS from the command line, including Session Manager (shell and port
+    # forwarding to an instance without opening its security group).
+    awscli2
+    ssm-session-manager-plugin
   ];
 
   # T3 ships prebuilt binaries (official release, unmodified); nix-ld provides
   # the standard dynamic loader path for them.
-  programs.nix-ld.enable = true;
+  programs.nix-ld = {
+    enable = true;
+    # T3's browser (preview, screenshots) is Chrome's headless shell, which T3
+    # downloads into ~/.t3/tools on first use. These are the shared libraries
+    # that binary links against (its NEEDED entries; tests/bay-selftest.sh
+    # holds the same list and starts the browser).
+    libraries = with pkgs; [
+      alsa-lib
+      at-spi2-atk
+      at-spi2-core
+      dbus
+      expat
+      glib
+      libgbm
+      libx11
+      libxcb
+      libxcomposite
+      libxdamage
+      libxext
+      libxfixes
+      libxkbcommon
+      libxrandr
+      nspr
+      nss
+      systemd
+    ];
+  };
+  # Pages in that browser need fonts to render text.
+  fonts.packages = with pkgs; [
+    dejavu_fonts
+    liberation_ttf
+    noto-fonts
+    noto-fonts-color-emoji
+  ];
 
   nix.settings = {
     experimental-features = [
