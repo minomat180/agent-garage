@@ -60,7 +60,7 @@ whole thing; everything specific to an installation lives in one site file.
   (or another provider) with their own subscription or API key, as
   [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance)
   require, and brings their own git tokens.
-- **The host checks itself.** `sudo garage test <bay>` ran 125 checks for a
+- **The host checks itself.** `sudo garage test <bay>` ran 127 checks for a
   bay without VPN egress on the reference host, 83 of them inside the bay over a vsock channel,
   and exits non-zero on any failure.
 
@@ -268,7 +268,7 @@ also stops the tunnel, removes the routing rule, and checks that nothing left
 through the uplink; that cuts the bay's internet for about 30 seconds. Run one
 `garage test` at a time: two runs share the stand-in bay and interfere.
 
-The last run on the host for the bay without VPN egress: `SUMMARY pass=125 fail=0`; for the bay with VPN egress and sleep mode, `SUMMARY pass=165 fail=0`.
+The last run on the host for the bay without VPN egress: `SUMMARY pass=127 fail=0`; for the bay with VPN egress and sleep mode, `SUMMARY pass=167 fail=0`.
 
 ## Status and limits
 
