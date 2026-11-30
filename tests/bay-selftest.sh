@@ -385,5 +385,40 @@ for term in "${search_store[@]}"; do
   fi
 done
 
+# --- T3's browser (Chrome headless shell) ------------------------------------------
+# The libraries the binary links against must be where nix-ld looks; if T3 has
+# already downloaded the browser, it must start and render a page.
+ld_dir=/run/current-system/sw/share/nix-ld/lib
+missing=""
+for lib in libasound.so.2 libatk-1.0.so.0 libatk-bridge-2.0.so.0 libatspi.so.0 libdbus-1.so.3 \
+  libexpat.so.1 libgbm.so.1 libgcc_s.so.1 libgio-2.0.so.0 libglib-2.0.so.0 libgobject-2.0.so.0 \
+  libnspr4.so libnss3.so libnssutil3.so libudev.so.1 libX11.so.6 libxcb.so.1 libXcomposite.so.1 \
+  libXdamage.so.1 libXext.so.6 libXfixes.so.3 libxkbcommon.so.0 libXrandr.so.2; do
+  [ -e "$ld_dir/$lib" ] || missing="$missing $lib"
+done
+if [ -z "$missing" ]; then
+  result PASS browser-libs "all 23 libraries of the headless browser in $ld_dir"
+else
+  result FAIL browser-libs "missing in $ld_dir:$missing"
+fi
+if [ "$(fc-list 2>/dev/null | grep -c .)" -gt 0 ]; then
+  result PASS browser-fonts "$(fc-list | grep -c .) font files"
+else
+  result FAIL browser-fonts "no fonts installed"
+fi
+chrome=$(find /home/bay/.t3/tools/chrome-headless-shell -maxdepth 3 -type f -name chrome-headless-shell 2>/dev/null | sort -V | tail -n1)
+if [ -z "$chrome" ]; then
+  result INFO browser-run "T3 has not downloaded its browser yet (first use of the preview)"
+else
+  unresolved=$(LD_LIBRARY_PATH=$ld_dir ldd "$chrome" 2>/dev/null | grep -c 'not found' || true)
+  dom=$(cd /tmp && timeout 60 runuser -u bay -- env HOME=/home/bay "$chrome" --no-sandbox --disable-gpu \
+    --dump-dom 'data:text/html,<p>garage-browser-ok</p>' 2>/dev/null | head -c 2000)
+  if [ "$unresolved" = 0 ] && printf '%s' "$dom" | grep -q 'garage-browser-ok'; then
+    result PASS browser-run "${chrome#/home/bay/.t3/tools/} starts and renders a page"
+  else
+    result FAIL browser-run "${chrome#/home/bay/.t3/tools/}: $unresolved libraries not found, page ${dom:+rendered wrong}${dom:-not rendered}"
+  fi
+fi
+
 printf 'SUMMARY pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
