@@ -420,5 +420,26 @@ else
   fi
 fi
 
+# --- remote desktop and cloud tools -------------------------------------------------
+sw=/run/current-system/sw/bin
+missing=""
+for c in xfreerdp xvfb-run import xdotool aws session-manager-plugin; do
+  [ -x "$sw/$c" ] || missing="$missing $c"
+done
+if [ -z "$missing" ]; then
+  result PASS rdp-tools "xfreerdp, xvfb-run, import, xdotool, aws, session-manager-plugin installed"
+else
+  result FAIL rdp-tools "missing:$missing"
+fi
+# A virtual display starts and a screenshot of it can be taken, as the bay user.
+shot=$(mktemp -u /tmp/selftest-shot-XXXXXX.png)
+timeout 60 runuser -u bay -- env HOME=/home/bay PATH="$sw" "$sw/xvfb-run" -a "$sw/import" -window root "$shot" >/dev/null 2>&1
+if [ -s "$shot" ] && [ "$(head -c 4 "$shot" | tail -c 3)" = PNG ]; then
+  result PASS virtual-display "screenshot of a virtual display: $(stat -c %s "$shot") bytes"
+else
+  result FAIL virtual-display "no screenshot from xvfb-run"
+fi
+rm -f "$shot"
+
 printf 'SUMMARY pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
