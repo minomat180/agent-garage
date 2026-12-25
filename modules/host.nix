@@ -71,7 +71,7 @@ let
     port = toString b.proxy.port;
   }) (garage.proxyBays bays);
   forProxy = f: lib.concatMapStrings f proxyList;
-  plog = ''limit rate 6/minute burst 10 packets log prefix "${garage.proxyLogPrefix}" level info'';
+  plog = ''limit rate 1/second burst 20 packets log prefix "${garage.proxyLogPrefix}" level info'';
 
   rules = pkgs.writeText "agent-garage.nft" ''
     # agent-garage isolation rules. Replaced atomically on every load.
@@ -171,6 +171,8 @@ let
       iifname "${p.tap}" ether type ip ip saddr != ${p.ipv4} ${plog}
       iifname "${p.tap}" ether type arp arp saddr ip != ${p.ipv4} ${plog}
       iifname "${p.tap}" ether type != { ip, arp } ${plog}
+      iifname "${p.tap}" arp operation request arp daddr ip != ${network.gateway} ${plog}
+      iifname "${p.tap}" arp operation request arp daddr ip != ${network.gateway} counter drop comment "proxy-only ${p.name}: arp for another address"
     '')}
     ${lib.concatStrings (
       lib.mapAttrsToList (_: b: ''
