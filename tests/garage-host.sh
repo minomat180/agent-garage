@@ -719,7 +719,7 @@ cmd_test() {
     else
       result FAIL other-bay-isolated "$ob ($ob_tap) not isolated"
     fi
-    if nft list table bridge garage | grep -q "iifname \"$ob_tap\" ip saddr != $ob_ip "; then
+    if grep -q "iifname \"$ob_tap\" ip saddr != $ob_ip " <<<"$(nft list table bridge garage)"; then
       result PASS other-bay-antispoof "$ob ($ob_tap) may send only from $ob_ip"
     else
       result FAIL other-bay-antispoof "no anti-spoof rule for $ob ($ob_tap)"
