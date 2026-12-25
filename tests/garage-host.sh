@@ -6,6 +6,7 @@
 #   garage job <bay>       bays with jobs: stdin is a tar of a folder with an executable
 #                          `run`, stdout the tar of what it left in out/ (root or the
 #                          bay's job group)
+#   garage joblog <bay>    the log of the running job, followed until it ends
 #   garage sleep <bay>     shut a bay with sleep mode down now (it wakes on the
 #                          next request to its URL)
 #   garage test <bay>      run the acceptance tests (docs/design.md section 11); for a
@@ -143,6 +144,20 @@ cmd_job() {
     IFS= read -r ok || die "no answer from the bay"
     [[ $ok =~ ^OK\ [0-9]+$ ]] || die "vsock refused: $(printf '%s' "$ok" | sanitize | head -c 200)"
     head -c "${GARAGE_JOB_MAX_OUT:-1073741824}"
+  }
+}
+
+cmd_joblog() {
+  local b=${1:-} vm sock ok
+  [ -n "$b" ] || die "usage: garage joblog <bay>"
+  check_bay "$b"
+  vm=$(bay_field "$b" vm)
+  sock="$(cfg .stateDir)/$vm/notify.vsock"
+  [ -r "$sock" ] && [ -w "$sock" ] || die "no access to $sock (is microvm@$vm running? root or the bay's job group)"
+  printf 'CONNECT %s\n' "$(cfg .vsockPorts.joblog)" | socat -t 5 -T 86400 - "UNIX-CONNECT:$sock" | {
+    IFS= read -r ok || die "no answer from the bay"
+    [[ $ok =~ ^OK\ [0-9]+$ ]] || die "vsock refused"
+    sanitize
   }
 }
 
@@ -872,5 +887,6 @@ case "${1:-}" in
   sleep) shift; cmd_sleep "$@" ;;
   test) shift; cmd_test "$@" ;;
   job) shift; cmd_job "$@" ;;
-  *) die "usage: garage status | garage pair <bay> | garage wake <bay> | garage sleep <bay> | garage test <bay> | garage job <bay>" ;;
+  joblog) shift; cmd_joblog "$@" ;;
+  *) die "usage: garage status | garage pair <bay> | garage wake <bay> | garage sleep <bay> | garage test <bay> | garage job <bay> | garage joblog <bay>" ;;
 esac

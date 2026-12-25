@@ -105,6 +105,8 @@ rec {
     selftest = 7002;
     # Bays with `jobs`: the host sends a folder, the bay runs it and sends a folder back.
     job = 7003;
+    # ... and its log while it runs (read only, from the start).
+    joblog = 7004;
   };
 
   # Optional parts of a bay. Defaults keep a bay as it was: T3, the uplink,

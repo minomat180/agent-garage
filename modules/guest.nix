@@ -411,6 +411,27 @@ in
       MaxConnections = 1;
     };
   };
+  # The log of the running job, for the host only (it reads, never writes).
+  systemd.sockets.bay-joblog = lib.mkIf (garage.hasJobs bay) {
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = "vsock::${toString vsockPorts.joblog}";
+      Accept = true;
+      MaxConnections = 2;
+    };
+  };
+  systemd.services."bay-joblog@" = lib.mkIf (garage.hasJobs bay) {
+    description = "Log of the running job, for the host";
+    serviceConfig = {
+      User = "bay";
+      Group = "users";
+      StandardInput = "null";
+      StandardOutput = "socket";
+      StandardError = "journal";
+      RuntimeMaxSec = ((bay.jobs.timeoutMinutes or 60) + 5) * 60;
+      ExecStart = hostOnly "bay-joblog" "${pkgs.coreutils}/bin/tail -c +1 -F /data/job/out/job.log";
+    };
+  };
   systemd.services."bay-job@" = lib.mkIf (garage.hasJobs bay) {
     description = "Job sent by the host";
     environment = lib.optionalAttrs proxyOnly config.networking.proxy.envVars // {
