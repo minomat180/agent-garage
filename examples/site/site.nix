@@ -56,6 +56,23 @@
   #                   idle). The first request to its URL starts it again (about
   #                   15 s); files on the volume stay, running processes do not.
   #                   Without it the bay runs all the time.
+  #   t3              optional, default true: T3 runs in the bay (needed for public and
+  #                   sleepAfter). false: no T3, no pairing, no listening port.
+  #   proxy           optional: { port = 3128; } The bay reaches only a proxy that the
+  #                   site runs on the bridge address (10.180.0.1:<port>); every other
+  #                   packet, DNS included, is logged ("garage-proxy-drop: ") and
+  #                   dropped. The guest has no DNS server and the usual proxy
+  #                   variables set; its clock follows the host (KVM PTP). The
+  #                   proxy itself (which hosts it allows) is the site's.
+  #   docker          optional, default false: the bay's own Docker (never the host's),
+  #                   data on the volume; the bay user is in the docker group.
+  #   jobs            optional: { timeoutMinutes = 90; group = "<unix group>"; } A job
+  #                   channel over vsock: `garage job <bay>` sends a folder (a tar
+  #                   with an executable `run`), the bay runs it once in a fresh
+  #                   /data/job and returns /data/job/out as a tar. Only the host
+  #                   starts jobs; group (optional) may use `garage job` without root.
+  #   autostart       optional, default true: false starts the bay only on request.
+  #   packages        optional: extra nixpkgs attribute names for the bay, e.g. [ "codex" ].
   #
   # There is no other way into a bay: no port on the host's LAN or VPN
   # addresses leads into one.
@@ -86,6 +103,21 @@
       egress.wireguardConfig = "/var/lib/agent-garage/egress/bob.conf";
       # Stopped after an idle hour, started again by the next request.
       sleepAfter = 60;
+    };
+
+    # A bay for unattended jobs: no T3, no public side, only a proxy outside.
+    carol = {
+      ipv4 = "10.180.0.13";
+      mac = "02:00:0a:b4:00:0d";
+      vcpu = 2;
+      mem = 4096;
+      volumeGiB = 40;
+      t3 = false;
+      proxy.port = 3128;
+      docker = true;
+      jobs.timeoutMinutes = 90;
+      autostart = false;
+      packages = [ "codex" ];
     };
   };
 }

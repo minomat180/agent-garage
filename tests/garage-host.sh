@@ -3,6 +3,9 @@
 #   garage status          bays, units, public URLs
 #   garage pair <bay>      print a one-time T3 pairing link for the bay (15 min)
 #   garage wake <bay>      start a sleeping bay now and wait until T3 answers
+#   garage job <bay>       bays with jobs: stdin is a tar of a folder with an executable
+#                          `run`, stdout the tar of what it left in out/ (root or the
+#                          bay's job group)
 #   garage sleep <bay>     shut a bay with sleep mode down now (it wakes on the
 #                          next request to its URL)
 #   garage test <bay>      run the acceptance tests (docs/design.md section 11); for a
@@ -107,6 +110,7 @@ cmd_status() {
       systemctl is-active --quiet "microvm@$vm.service" || sl="$(sleep_field "$b" after)min:asleep"
       systemctl is-active --quiet "$(sleep_field "$b" socketUnit)" || sl="$sl,wake-socket-down"
     fi
+    [ -z "$(bay_field "$b" proxy)" ] || eg="proxy:$(bay_field "$b" proxy)"
     printf '%s  vm=%s  ip=%s  microvm=%s  public=%s  egress=%s  sleep=%s\n' "$b" "$vm" "$(bay_field "$b" ipv4)" \
       "$(systemctl is-active "microvm@$vm.service" || true)" "$(bay_field "$b" publicUrl)" "$eg" "$sl"
   done
@@ -115,11 +119,40 @@ cmd_status() {
     "$(systemctl is-active "$(cfg .public.unit)" || true)"
 }
 
+# cmd_job <bay>: one job through the job channel (vsock). The bay's answer
+# is binary (a tar) and capped at GARAGE_JOB_MAX_OUT bytes (default 1 GiB).
+cmd_job() {
+  local b=${1:-} vm sock limit tmp size ok
+  [ -n "$b" ] || die "usage: garage job <bay> < job.tar > result.tar"
+  check_bay "$b"
+  # shellcheck disable=SC2016 # jq variables
+  [ "$(cfg --arg b "$b" '.bays[$b].jobs != null')" = true ] || die "bay '$b' has no job channel"
+  vm=$(bay_field "$b" vm)
+  sock="$(cfg .stateDir)/$vm/notify.vsock"
+  [ -S "$sock" ] || die "no vsock socket at $sock (is microvm@$vm running?)"
+  [ -r "$sock" ] && [ -w "$sock" ] || die "no access to $sock (root or the bay's job group)"
+  # shellcheck disable=SC2016 # jq variables
+  limit=$(( $(cfg --arg b "$b" '.bays[$b].jobs.timeoutMinutes') * 60 + 600 ))
+  tmp=$(mktemp)
+  # shellcheck disable=SC2064 # expand now
+  trap "rm -f '$tmp'" RETURN
+  cat >"$tmp"
+  size=$(stat -c %s "$tmp")
+  { printf 'CONNECT %s\n%s\n' "$(cfg .vsockPorts.job)" "$size"; cat "$tmp"; } |
+    socat -t 30 -T "$limit" - "UNIX-CONNECT:$sock" | {
+    IFS= read -r ok || die "no answer from the bay"
+    [[ $ok =~ ^OK\ [0-9]+$ ]] || die "vsock refused: $(printf '%s' "$ok" | sanitize | head -c 200)"
+    head -c "${GARAGE_JOB_MAX_OUT:-1073741824}"
+  }
+}
+
 cmd_pair() {
   need_root pair
   local b=${1:-} ip t3port url
   [ -n "$b" ] || die "usage: garage pair <bay>"
   check_bay "$b"
+  # shellcheck disable=SC2016 # jq variables
+  [ "$(cfg --arg b "$b" '.bays[$b].t3')" = true ] || die "bay '$b' has no T3"
   ip=$(bay_field "$b" ipv4)
   t3port=$(cfg .t3Port)
   # The bay prints links for its own (bridge) address; show the public URL
@@ -563,6 +596,10 @@ cmd_test() {
   local b=${1:-}
   [ -n "$b" ] || die "usage: garage test <bay>"
   check_bay "$b"
+  # These checks need T3 and direct internet in the bay.
+  # shellcheck disable=SC2016 # jq variables
+  [ "$(cfg --arg b "$b" '.bays[$b].t3')" = true ] || die "bay '$b' has no T3; test it with its site's own test"
+  [ -z "$(bay_field "$b" proxy)" ] || die "bay '$b' is proxy-only; test it with its site's own test"
   wake_bay "$b"
   local vm ip uplink gw_br t3port tap
   vm=$(bay_field "$b" vm)
@@ -834,5 +871,6 @@ case "${1:-}" in
   wake) shift; cmd_wake "$@" ;;
   sleep) shift; cmd_sleep "$@" ;;
   test) shift; cmd_test "$@" ;;
-  *) die "usage: garage status | garage pair <bay> | garage wake <bay> | garage sleep <bay> | garage test <bay>" ;;
+  job) shift; cmd_job "$@" ;;
+  *) die "usage: garage status | garage pair <bay> | garage wake <bay> | garage sleep <bay> | garage test <bay> | garage job <bay>" ;;
 esac
