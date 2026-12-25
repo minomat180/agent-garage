@@ -400,7 +400,7 @@ let
     "microvm@${garage.vmName name}".serviceConfig.ExecStartPost = [
       "+${pkgs.writeShellScript "garage-job-socket-${name}" ''
         sock=${stateDir}/${garage.vmName name}/notify.vsock
-        for _ in $(${pkgs.coreutils}/bin/seq 300); do [ -S "$sock" ] && break; ${pkgs.coreutils}/bin/sleep 0.1; done
+        for _ in $(${pkgs.coreutils}/bin/seq 1200); do [ -S "$sock" ] && break; ${pkgs.coreutils}/bin/sleep 0.1; done
         ${pkgs.coreutils}/bin/chgrp ${b.jobs.group} "$sock" && ${pkgs.coreutils}/bin/chmod 0660 "$sock"
       ''}"
     ];
