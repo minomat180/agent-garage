@@ -60,6 +60,19 @@ let
   );
   mss = toString garage.egress.mss;
 
+  # Proxy-only bays (the site's `proxy`): the proxy port on the bridge
+  # address is the only thing they reach; everything else is logged (own
+  # rate limit per rule, so another bay cannot use up the log budget) and
+  # dropped. The proxy itself is the site's.
+  proxyList = lib.mapAttrsToList (name: b: {
+    inherit name;
+    inherit (b) ipv4 mac;
+    tap = garage.tapName b;
+    port = toString b.proxy.port;
+  }) (garage.proxyBays bays);
+  forProxy = f: lib.concatMapStrings f proxyList;
+  plog = ''limit rate 1/second burst 20 packets log prefix "${garage.proxyLogPrefix}" level info'';
+
   rules = pkgs.writeText "agent-garage.nft" ''
     # agent-garage isolation rules. Replaced atomically on every load.
     table inet garage
@@ -77,6 +90,11 @@ let
       chain input {
         type filter hook input priority filter - 10; policy accept;
         iifname "${network.bridge}" ct state established,related accept
+    ${forProxy (p: ''
+      iifname "${network.bridge}" ip saddr ${p.ipv4} ip daddr ${network.gateway} tcp dport ${p.port} ct state new accept
+      iifname "${network.bridge}" ip saddr ${p.ipv4} ${plog}
+      iifname "${network.bridge}" ip saddr ${p.ipv4} counter drop comment "proxy-only ${p.name}: to the host"
+    '')}
         iifname "${network.bridge}" limit rate 6/minute burst 10 packets log prefix "garage-in-drop: " level info
         iifname "${network.bridge}" counter drop comment "bay to host"
         # Nothing from a VPN tunnel to the host itself.
@@ -99,6 +117,12 @@ let
       }
 
       chain from_bay {
+    ${forProxy (p: ''
+      ip saddr ${p.ipv4} ${plog}
+      ip saddr ${p.ipv4} counter drop comment "proxy-only ${p.name}: forwarded"
+      iifname "${p.tap}" ${plog}
+      iifname "${p.tap}" counter drop comment "proxy-only ${p.name}: forwarded, other source"
+    '')}
         meta nfproto ipv6 counter drop comment "ipv6"
         # Kill switch: an egress bay leaves only through its own tunnel, never
         # the uplink (also when the tunnel is down or its routes are gone).
@@ -142,6 +166,14 @@ let
     table bridge garage {
       chain prerouting {
         type filter hook prerouting priority -200; policy accept;
+    ${forProxy (p: ''
+      iifname "${p.tap}" ether saddr != ${p.mac} ${plog}
+      iifname "${p.tap}" ether type ip ip saddr != ${p.ipv4} ${plog}
+      iifname "${p.tap}" ether type arp arp saddr ip != ${p.ipv4} ${plog}
+      iifname "${p.tap}" ether type != { ip, arp } ${plog}
+      iifname "${p.tap}" arp operation request arp daddr ip != ${network.gateway} ${plog}
+      iifname "${p.tap}" arp operation request arp daddr ip != ${network.gateway} counter drop comment "proxy-only ${p.name}: arp for another address"
+    '')}
     ${lib.concatStrings (
       lib.mapAttrsToList (_: b: ''
         iifname "${garage.tapName b}" ether saddr != ${b.mac} counter drop
@@ -215,6 +247,16 @@ let
         vm = garage.vmName name;
         tap = garage.tapName b;
         inherit (b) ipv4;
+        t3 = garage.hasT3 b;
+        proxy = if garage.isProxyOnly b then garage.proxyUrl b else null;
+        jobs =
+          if garage.hasJobs b then
+            {
+              inherit (b.jobs) timeoutMinutes;
+              group = b.jobs.group or null;
+            }
+          else
+            null;
         # Sleep mode (modules/sleep.nix), or null: the bay always runs.
         sleep =
           if garage.sleeps b then
@@ -352,6 +394,18 @@ let
         };
       };
     };
+  # The job group may use the vsock socket of its bay (job channel); nothing
+  # else of the VM's state directory.
+  jobSocket = name: b: {
+    "microvm@${garage.vmName name}".serviceConfig.ExecStartPost = [
+      "+${pkgs.writeShellScript "garage-job-socket-${name}" ''
+        sock=${stateDir}/${garage.vmName name}/notify.vsock
+        for _ in $(${pkgs.coreutils}/bin/seq 1200); do [ -S "$sock" ] && break; ${pkgs.coreutils}/bin/sleep 0.1; done
+        ${pkgs.coreutils}/bin/chgrp ${b.jobs.group} "$sock" && ${pkgs.coreutils}/bin/chmod 0660 "$sock"
+      ''}"
+    ];
+  };
+  jobGroupBays = lib.filterAttrs (_: b: garage.hasJobs b && (b.jobs.group or null) != null) bays;
 in
 {
   imports = [
@@ -387,8 +441,9 @@ in
         lib.nameValuePair (garage.vmName name) {
           evaluatedConfig = bayConfigs.${garage.vmName name};
           restartIfChanged = true;
-          # A bay with sleep mode starts on its first request, not at boot.
-          autostart = !garage.sleeps bays.${name};
+          # A bay with sleep mode starts on its first request, not at boot;
+          # one with autostart = false only when something starts it.
+          autostart = garage.autostarts bays.${name};
         }
       ) bays;
 
@@ -399,6 +454,12 @@ in
       environment.etc."qemu/bridge.conf".text = lib.mkForce "deny all\n";
 
       boot.kernel.sysctl."net.ipv4.ip_forward" = lib.mkDefault 1;
+
+      # The proxy port of proxy-only bays through the host firewall; which bay
+      # may use it is decided by the garage rules above.
+      networking.firewall.interfaces.${network.bridge}.allowedTCPPorts = lib.unique (
+        map (p: lib.toInt p.port) proxyList
+      );
 
       systemd.services = lib.mkMerge (
         [
@@ -445,6 +506,7 @@ in
           }
         ]
         ++ lib.mapAttrsToList perBay bays
+        ++ lib.mapAttrsToList jobSocket jobGroupBays
       );
 
       environment.systemPackages = [ garageTool ];

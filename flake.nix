@@ -138,6 +138,15 @@
                 grep -q 'comment "egress ${name}: on the uplink"' "$nftrules"
               ''
             ) (lib.attrNames (example.garage.egressBays example.bays))}
+            # Proxy-only bays: the proxy port is the only way out, the rest is logged and dropped.
+            ${lib.concatMapStrings (name: ''
+              grep -q 'ip daddr 10.180.0.1 tcp dport ${
+                toString example.bays.${name}.proxy.port
+              } ct state new accept' "$nftrules"
+              grep -q 'comment "proxy-only ${name}: forwarded"' "$nftrules"
+              grep -q 'comment "proxy-only ${name}: to the host"' "$nftrules"
+              grep -q 'log prefix "${example.garage.proxyLogPrefix}"' "$nftrules"
+            '') (lib.attrNames (example.garage.proxyBays example.bays))}
           '';
         # infra/cloudflare: formatting and the helper script.
         infra-cloudflare =

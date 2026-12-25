@@ -103,7 +103,26 @@ rec {
   vsockPorts = {
     pair = 7001;
     selftest = 7002;
+    # Bays with `jobs`: the host sends a folder, the bay runs it and sends a folder back.
+    job = 7003;
+    # ... and its log while it runs (read only, from the start).
+    joblog = 7004;
   };
+
+  # Optional parts of a bay. Defaults keep a bay as it was: T3, the uplink,
+  # started at boot, no Docker, no job channel.
+  hasT3 = bay: bay.t3 or true;
+  autostarts = bay: (bay.autostart or true) && !sleeps bay;
+  hasDocker = bay: bay.docker or false;
+  hasJobs = bay: (bay.jobs or null) != null;
+  # Proxy-only bays (`proxy`): the only address they may reach is a proxy
+  # that the host runs on the bridge address (network.gateway:<port>); every
+  # other packet is logged with this prefix and dropped. No DNS server either:
+  # names are resolved by the proxy.
+  proxyBays = lib.filterAttrs (_: b: (b.proxy or null) != null);
+  isProxyOnly = bay: (bay.proxy or null) != null;
+  proxyUrl = bay: "http://${network.gateway}:${toString bay.proxy.port}";
+  proxyLogPrefix = "garage-proxy-drop: ";
 
   lastOctet = bay: lib.toInt (lib.last (lib.splitString "." bay.ipv4));
   tapName = bay: "gbay${toString (lastOctet bay)}";
@@ -161,6 +180,42 @@ rec {
       && !lib.hasInfix "/../" e.wireguardConfig
     );
 
+  # proxy = null, or { port = <1024 .. 65535>; }
+  proxyOk =
+    bay:
+    let
+      p = bay.proxy or null;
+    in
+    p == null
+    || (
+      builtins.isAttrs p
+      && lib.attrNames p == [ "port" ]
+      && intIn 1024 65535 p.port
+      && p.port != t3Port
+      && p.port != sleep.wakePort
+    );
+
+  # jobs = null, or { timeoutMinutes = <1 .. 1440>; }
+  jobsOk =
+    bay:
+    let
+      j = bay.jobs or null;
+    in
+    j == null
+    || (
+      builtins.isAttrs j
+      && lib.elem (lib.attrNames j) [
+        [ "timeoutMinutes" ]
+        [
+          "group"
+          "timeoutMinutes"
+        ]
+      ]
+      && intIn 1 1440 j.timeoutMinutes
+      && (j.group or "x") != ""
+      && builtins.match "[a-z_][a-z0-9_-]{0,31}" (j.group or "x") != null
+    );
+
   intIn =
     lo: hi: v:
     builtins.isInt v && v >= lo && v <= hi;
@@ -213,6 +268,40 @@ rec {
             message = "agent-garage: bay '${name}': egress must be null or { wireguardConfig = \"/absolute/path/outside/the/store.conf\"; } (a string, not a Nix path)";
           }
           {
+            assertion = lib.all (k: builtins.isBool (b.${k} or true)) [
+              "t3"
+              "docker"
+              "autostart"
+            ];
+            message = "agent-garage: bay '${name}': t3, docker and autostart must be true or false";
+          }
+          {
+            assertion = proxyOk b;
+            message = "agent-garage: bay '${name}': proxy must be null or { port = <1024 .. 65535>; } (not the T3 or wake port)";
+          }
+          {
+            assertion = !(isProxyOnly b && (b.egress or null) != null);
+            message = "agent-garage: bay '${name}': proxy and egress exclude each other";
+          }
+          {
+            assertion = (b.public or null) == null || hasT3 b;
+            message = "agent-garage: bay '${name}': a public bay needs T3 (t3 = true)";
+          }
+          {
+            assertion = (b.sleepAfter or null) == null || ((b.public or null) != null && hasT3 b);
+            message = "agent-garage: bay '${name}': sleepAfter needs a public bay with T3 (its URL wakes it)";
+          }
+          {
+            assertion = lib.all (n: builtins.isString n && builtins.match "[A-Za-z0-9_-]+" n != null) (
+              b.packages or [ ]
+            );
+            message = "agent-garage: bay '${name}': packages must be a list of nixpkgs attribute names";
+          }
+          {
+            assertion = jobsOk b;
+            message = "agent-garage: bay '${name}': jobs must be null or { timeoutMinutes = <1 .. 1440>; group = \"<unix group that may use the job channel>\"; (optional) }";
+          }
+          {
             assertion = (b.sleepAfter or null) == null || intIn 15 10080 b.sleepAfter;
             message = "agent-garage: bay '${name}': sleepAfter must be null or 15 .. 10080 (idle minutes before the bay is stopped)";
           }
@@ -226,6 +315,12 @@ rec {
               "public"
               "egress"
               "sleepAfter"
+              "t3"
+              "proxy"
+              "docker"
+              "jobs"
+              "autostart"
+              "packages"
             ]) (lib.attrNames b);
             message = "agent-garage: bay '${name}' has unknown attributes";
           }

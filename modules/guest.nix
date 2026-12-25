@@ -2,6 +2,7 @@
 # nothing of the host is mounted, copied or named here (docs/design.md 7.1). The
 # guest receives its own bay attributes (address, MAC, size), never its name.
 {
+  config,
   lib,
   pkgs,
   garage,
@@ -55,6 +56,40 @@ let
     '';
 
   home = "/home/bay";
+
+  withT3 = garage.hasT3 bay;
+  proxyOnly = garage.isProxyOnly bay;
+
+  # Job channel (bays with `jobs`): the host sends "<size>\n" and a tar of a
+  # folder; it is unpacked into a fresh /data/job/in and in/run is started as
+  # the bay user. Its output, log and exit status come back as a tar of
+  # /data/job/out. With in/interactive, in/run gets the connection itself
+  # (a login that needs a person). The time limit is enforced here and by
+  # the unit; whatever the job started ends with it.
+  jobScript = pkgs.writeShellScript "bay-job" ''
+    set -euo pipefail
+    export PATH=/run/wrappers/bin:/run/current-system/sw/bin
+    case "''${REMOTE_ADDR:-}" in
+      vsock:2:*|vsock:2) ;;
+      *) echo "refused: peer ''${REMOTE_ADDR:-unknown} is not the host"; exit 1 ;;
+    esac
+    dir=/data/job
+    IFS= read -r size
+    [[ $size =~ ^[0-9]{1,12}$ ]] || { echo "refused: bad size"; exit 2; }
+    find "$dir" -mindepth 1 -maxdepth 1 -exec rm -rf --one-file-system {} +
+    mkdir -m 0700 "$dir/in" "$dir/out"
+    head -c "$size" | tar -x -C "$dir/in" --no-same-owner
+    [ -x "$dir/in/run" ] || { echo "refused: no in/run"; exit 2; }
+    cd "$dir"
+    if [ -e "$dir/in/interactive" ]; then exec "$dir/in/run"; fi
+    set +e
+    timeout --kill-after=30 ${
+      toString ((bay.jobs.timeoutMinutes or 60) * 60)
+    } "$dir/in/run" </dev/null >"$dir/out/job.log" 2>&1
+    echo "$?" >"$dir/out/status"
+    set -e
+    tar -c -C "$dir" out
+  '';
 in
 {
   system.stateVersion = "26.11";
@@ -127,10 +162,32 @@ in
       enable = true;
       allowPing = false;
       # T3 only, and only from the host end of the bridge.
-      extraInputRules = ''
+      extraInputRules = lib.optionalString withT3 ''
         ip saddr ${network.gateway} tcp dport ${toString t3Port} accept
       '';
     };
+  }
+  // lib.optionalAttrs proxyOnly {
+    # No DNS server: the proxy resolves names. Every program that honours the
+    # usual proxy variables goes through it, the host drops everything else.
+    nameservers = lib.mkForce [ ];
+    proxy = {
+      default = garage.proxyUrl bay;
+      noProxy = "127.0.0.1,localhost";
+    };
+  };
+
+  # Without NTP (proxy-only bays) the clock follows the host's through the
+  # KVM PTP device, also after the VM was paused.
+  boot.kernelModules = lib.optionals proxyOnly [ "ptp_kvm" ];
+  services.timesyncd.enable = lib.mkIf proxyOnly false;
+  services.chrony = lib.mkIf proxyOnly {
+    enable = true;
+    servers = [ ];
+    extraConfig = ''
+      refclock PHC /dev/ptp0 poll 2 dpoll -2
+      makestep 1 -1
+    '';
   };
   systemd.network.networks."10-garage" = {
     matchConfig.MACAddress = bay.mac;
@@ -159,9 +216,10 @@ in
     users.bay = {
       isNormalUser = true;
       inherit home;
-      extraGroups = [ "wheel" ];
+      extraGroups = [ "wheel" ] ++ lib.optional (garage.hasDocker bay) "docker";
       hashedPassword = "!";
-      linger = true;
+      # T3 runs as a user service.
+      linger = withT3;
     };
   };
   security.sudo.wheelNeedsPassword = false;
@@ -179,39 +237,60 @@ in
     };
     # Rules every agent in the bay loads (scope: this machine only).
     "${home}/.claude/CLAUDE.md"."L+".argument = "${../guest/bay-rules.md}";
+  }
+  // lib.optionalAttrs (garage.hasJobs bay) {
+    "/data/job".d = {
+      user = "bay";
+      group = "users";
+      mode = "0700";
+    };
+  };
+
+  # Docker of the bay's own (never the host's), images on the volume. Pulls
+  # and builds go through the proxy; containers get no DNS server either.
+  virtualisation.docker = lib.mkIf (garage.hasDocker bay) {
+    enable = true;
+    daemon.settings = {
+      data-root = "/data/docker";
+    }
+    // lib.optionalAttrs proxyOnly { dns = [ "127.0.0.1" ]; };
   };
 
   # -------------------------------------------------------------- software
   nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "claude-code" ];
 
-  environment.systemPackages = with pkgs; [
-    claude-code
-    t3
-    nodejs
-    git
-    gh
-    glab
-    tmux
-    curl
-    jq
-    ripgrep
-    fd
-    vim
-    htop
-    file
-    unzip
-    which
-    # Remote desktops without a screen: an RDP client on a virtual display,
-    # and screenshots of it (xvfb-run -a xfreerdp ...; import -window root).
-    freerdp
-    xvfb-run
-    imagemagick
-    xdotool
-    # AWS from the command line, including Session Manager (shell and port
-    # forwarding to an instance without opening its security group).
-    awscli2
-    ssm-session-manager-plugin
-  ];
+  environment.systemPackages =
+    with pkgs;
+    [
+      claude-code
+      t3
+      nodejs
+      git
+      gh
+      glab
+      tmux
+      curl
+      jq
+      ripgrep
+      fd
+      vim
+      htop
+      file
+      unzip
+      which
+      # Remote desktops without a screen: an RDP client on a virtual display,
+      # and screenshots of it (xvfb-run -a xfreerdp ...; import -window root).
+      freerdp
+      xvfb-run
+      imagemagick
+      xdotool
+      # AWS from the command line, including Session Manager (shell and port
+      # forwarding to an instance without opening its security group).
+      awscli2
+      ssm-session-manager-plugin
+    ]
+    # The site's extra packages for this bay, by nixpkgs attribute name.
+    ++ map (n: pkgs.${n}) (bay.packages or [ ]);
 
   # T3 ships prebuilt binaries (official release, unmodified); nix-ld provides
   # the standard dynamic loader path for them.
@@ -263,7 +342,7 @@ in
   documentation.nixos.enable = false;
 
   # ------------------------------------------------------------------- T3
-  systemd.user.services.t3code = {
+  systemd.user.services.t3code = lib.mkIf withT3 {
     description = "T3 Code server";
     wantedBy = [ "default.target" ];
     unitConfig.ConditionUser = "bay";
@@ -282,7 +361,7 @@ in
 
   # ------------------------------------------------- host control (vsock)
   # Pairing: prints a fresh one-time T3 pairing link (15 min) for the host.
-  systemd.sockets.bay-pair = {
+  systemd.sockets.bay-pair = lib.mkIf withT3 {
     wantedBy = [ "sockets.target" ];
     socketConfig = {
       ListenStream = "vsock::${toString vsockPorts.pair}";
@@ -290,7 +369,7 @@ in
       MaxConnections = 2;
     };
   };
-  systemd.services."bay-pair@" = {
+  systemd.services."bay-pair@" = lib.mkIf withT3 {
     description = "Mint a T3 pairing link for the host";
     serviceConfig = {
       User = "bay";
@@ -321,6 +400,53 @@ in
       StandardError = "journal";
       RuntimeMaxSec = 600;
       ExecStart = hostOnly "bay-selftest" (lib.getExe selftest);
+    };
+  };
+
+  systemd.sockets.bay-job = lib.mkIf (garage.hasJobs bay) {
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = "vsock::${toString vsockPorts.job}";
+      Accept = true;
+      MaxConnections = 1;
+    };
+  };
+  # The log of the running job, for the host only (it reads, never writes).
+  systemd.sockets.bay-joblog = lib.mkIf (garage.hasJobs bay) {
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = "vsock::${toString vsockPorts.joblog}";
+      Accept = true;
+      MaxConnections = 2;
+    };
+  };
+  systemd.services."bay-joblog@" = lib.mkIf (garage.hasJobs bay) {
+    description = "Log of the running job, for the host";
+    serviceConfig = {
+      User = "bay";
+      Group = "users";
+      StandardInput = "null";
+      StandardOutput = "socket";
+      StandardError = "journal";
+      RuntimeMaxSec = ((bay.jobs.timeoutMinutes or 60) + 5) * 60;
+      ExecStart = hostOnly "bay-joblog" "${pkgs.coreutils}/bin/tail -c +1 -F /data/job/out/job.log";
+    };
+  };
+  systemd.services."bay-job@" = lib.mkIf (garage.hasJobs bay) {
+    description = "Job sent by the host";
+    environment = lib.optionalAttrs proxyOnly config.networking.proxy.envVars // {
+      HOME = home;
+    };
+    serviceConfig = {
+      User = "bay";
+      Group = "users";
+      StandardInput = "socket";
+      StandardOutput = "socket";
+      StandardError = "journal";
+      WorkingDirectory = "/data/job";
+      RuntimeMaxSec = ((bay.jobs.timeoutMinutes or 60) + 5) * 60;
+      KillMode = "control-group";
+      ExecStart = jobScript;
     };
   };
 }
